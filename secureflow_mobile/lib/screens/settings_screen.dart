@@ -173,7 +173,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const TacticalLabel('CLOUD VAULT', color: SFColors.textFaint),
             const SizedBox(height: SFSpacing.md),
             _OutlineButton(
-              label: 'CONFIGURE AWS CREDENTIALS',
+              label: 'CONFIGURE AZURE CLOUD',
               icon: Icons.cloud_outlined,
               onTap: _showAwsSheet,
             ),
@@ -412,10 +412,9 @@ class _AwsConfigSheet extends ConsumerStatefulWidget {
 
 class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
   final _formKey   = GlobalKey<FormState>();
-  final _keyCtrl   = TextEditingController();
-  final _secCtrl   = TextEditingController();
-  final _regCtrl   = TextEditingController();
-  final _bktCtrl   = TextEditingController();
+  final _accCtrl   = TextEditingController();
+  final _ctrCtrl   = TextEditingController();
+  final _sasCtrl   = TextEditingController();
   final _sharedSecretCtrl = TextEditingController();
   bool _saving     = false;
   bool _loaded     = false;
@@ -429,15 +428,14 @@ class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
   }
 
   Future<void> _load() async {
-    final creds = await widget.storage.loadAwsCredentials();
+    final creds = await widget.storage.loadAzureCredentials();
     final sharedSecret = await widget.storage.loadDesktopSecretString();
     if (mounted) {
       setState(() {
         if (creds != null) {
-          _keyCtrl.text = creds['accessKeyId'] ?? '';
-          _secCtrl.text = creds['secretAccessKey'] ?? '';
-          _regCtrl.text = creds['region'] ?? '';
-          _bktCtrl.text = creds['bucketName'] ?? '';
+          _accCtrl.text = creds['accountName'] ?? '';
+          _ctrCtrl.text = creds['containerName'] ?? '';
+          _sasCtrl.text = creds['sasToken'] ?? '';
         }
         _sharedSecretCtrl.text = sharedSecret ?? '';
         _loaded = true;
@@ -448,11 +446,10 @@ class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
-    await widget.storage.saveAwsCredentials(
-      accessKeyId:     _keyCtrl.text.trim(),
-      secretAccessKey: _secCtrl.text.trim(),
-      region:          _regCtrl.text.trim(),
-      bucketName:      _bktCtrl.text.trim(),
+    await widget.storage.saveAzureCredentials(
+      accountName:   _accCtrl.text.trim(),
+      containerName: _ctrCtrl.text.trim(),
+      sasToken:      _sasCtrl.text.trim(),
     );
     // Save the desktop shared secret if the user entered one.
     final secret = _sharedSecretCtrl.text; // preserve exact content incl \r\n if pasted
@@ -465,21 +462,23 @@ class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
       await widget.storage.clearDesktopSecret();
       ref.read(cryptoServiceProvider).clearHardwareSecret();
     }
+    // Refresh cloud providers immediately
+    ref.invalidate(cloudServiceProvider);
+    ref.invalidate(vaultFilesProvider);
     if (!mounted) return;
     Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: SFColors.bgCard,
         duration: const Duration(seconds: 2),
-        content: Text('CREDENTIALS SAVED', style: SFTypography.metadata.copyWith(color: SFColors.success)),
+        content: Text('AZURE CREDENTIALS SAVED', style: SFTypography.metadata.copyWith(color: SFColors.success)),
       ),
     );
   }
 
   @override
   void dispose() {
-    _keyCtrl.dispose(); _secCtrl.dispose();
-    _regCtrl.dispose(); _bktCtrl.dispose();
+    _accCtrl.dispose(); _ctrCtrl.dispose(); _sasCtrl.dispose();
     _sharedSecretCtrl.dispose();
     super.dispose();
   }
@@ -501,7 +500,7 @@ class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(children: [
-                    const TacticalLabel('AWS S3 CREDENTIALS', color: SFColors.textMuted),
+                    const TacticalLabel('AZURE BLOB CREDENTIALS', color: SFColors.textMuted),
                     const Spacer(),
                     GestureDetector(
                       onTap: () => Navigator.pop(context),
@@ -509,17 +508,14 @@ class _AwsConfigSheetState extends ConsumerState<_AwsConfigSheet> {
                     ),
                   ]),
                   const SizedBox(height: SFSpacing.lg),
-                  _field(_keyCtrl, 'ACCESS KEY ID', Icons.vpn_key_outlined,
+                  _field(_accCtrl, 'STORAGE ACCOUNT NAME', Icons.cloud_outlined,
                       validator: (v) => v!.isEmpty ? 'Required' : null),
                   const SizedBox(height: SFSpacing.md),
-                  _field(_secCtrl, 'SECRET ACCESS KEY', Icons.lock_outline,
+                  _field(_ctrCtrl, 'CONTAINER NAME (e.g. secureflow-vault)', Icons.storage_outlined,
+                      validator: (v) => v!.isEmpty ? 'Required' : null),
+                  const SizedBox(height: SFSpacing.md),
+                  _field(_sasCtrl, 'BLOB SAS TOKEN', Icons.vpn_key_outlined,
                       obscure: true,
-                      validator: (v) => v!.isEmpty ? 'Required' : null),
-                  const SizedBox(height: SFSpacing.md),
-                  _field(_regCtrl, 'REGION (e.g. us-east-1)', Icons.public_outlined,
-                      validator: (v) => v!.isEmpty ? 'Required' : null),
-                  const SizedBox(height: SFSpacing.md),
-                  _field(_bktCtrl, 'S3 BUCKET NAME', Icons.storage_outlined,
                       validator: (v) => v!.isEmpty ? 'Required' : null),
                   const SizedBox(height: SFSpacing.lg),
                   // Divider between AWS creds and vault key

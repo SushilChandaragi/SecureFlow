@@ -8,6 +8,7 @@ library;
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mime/mime.dart';
 import 'package:uuid/uuid.dart';
@@ -39,14 +40,28 @@ final databaseServiceProvider = Provider<DatabaseService>((ref) {
 
 final cloudServiceProvider = FutureProvider<CloudService?>((ref) async {
   final storage = ref.watch(storageServiceProvider);
-  final creds = await storage.loadAwsCredentials();
-  if (creds == null) return null;
-  return CloudService(
-    bucketName: creds['bucketName']!,
-    region:     creds['region']!,
-    accessKeyId:     creds['accessKeyId']!,
-    secretAccessKey: creds['secretAccessKey']!,
-  );
+  final creds = await storage.loadAzureCredentials();
+  if (creds != null) {
+    return CloudService(
+      accountName:   creds['accountName']!,
+      containerName: creds['containerName']!,
+      sasToken:      creds['sasToken']!,
+    );
+  }
+  // Fallback to bundled .env so mobile works immediately after build.
+  if (dotenv.isInitialized) {
+    final acc = dotenv.env['AZURE_STORAGE_ACCOUNT']?.trim() ?? '';
+    final ctr = dotenv.env['AZURE_CONTAINER_NAME']?.trim() ?? '';
+    final sas = dotenv.env['AZURE_SAS_TOKEN']?.trim() ?? '';
+    if (acc.isNotEmpty && ctr.isNotEmpty && sas.isNotEmpty) {
+      return CloudService(
+        accountName: acc,
+        containerName: ctr,
+        sasToken: sas,
+      );
+    }
+  }
+  return null;
 });
 
 // ─── Session State ───────────────────────────────────────────────────────────

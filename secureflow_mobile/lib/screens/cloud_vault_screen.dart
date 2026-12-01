@@ -35,7 +35,7 @@ class _CloudVaultScreenState extends ConsumerState<CloudVaultScreen> {
         SnackBar(
           backgroundColor: SFColors.bgCard,
           content: Text(
-            'CLOUD NOT CONFIGURED — ADD AWS CREDENTIALS IN SETTINGS',
+            'CLOUD NOT CONFIGURED — ADD AZURE CREDENTIALS IN SETTINGS',
             style: SFTypography.metadata.copyWith(color: SFColors.danger),
           ),
         ),

@@ -1,12 +1,12 @@
 /// SecureFlow Mobile — CloudService
 ///
-/// Dart port of cloud_manager.py — AWS S3 operations using SigV4 signing.
+/// Dart port of cloud_manager.py — Azure Blob Storage operations using
+/// container-scoped SAS token authentication over HTTPS.
 /// All downloads are kept in RAM (Uint8List) and never touch disk.
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
-import 'package:aws_common/aws_common.dart';
-import 'package:aws_signature_v4/aws_signature_v4.dart';
 import 'package:http/http.dart' as http;
 
 class CloudServiceException implements Exception {
@@ -29,74 +29,78 @@ class CloudObjectInfo {
 }
 
 class CloudService {
-  final String bucketName;
-  final String region;
-  late final AWSSigV4Signer _signer;
+  final String accountName;
+  final String containerName;
+  final String _sasToken;
 
   CloudService({
-    required this.bucketName,
-    required this.region,
-    required String accessKeyId,
-    required String secretAccessKey,
-  }) {
-    _signer = AWSSigV4Signer(
-      credentialsProvider: AWSCredentialsProvider(
-        AWSCredentials(accessKeyId, secretAccessKey),
-      ),
-    );
+    required this.accountName,
+    required this.containerName,
+    required String sasToken,
+  }) : _sasToken = sasToken.trim().replaceFirst(RegExp(r'^\?'), '');
+
+  String get _baseUrl =>
+      'https://$accountName.blob.core.windows.net/$containerName';
+
+  Uri _blobUri(String objectKey) {
+    final encoded = Uri.encodeComponent(objectKey);
+    return Uri.parse('$_baseUrl/$encoded?$_sasToken');
   }
 
-  AWSCredentialScope get _s3Scope =>
-      AWSCredentialScope(region: region, service: AWSService.s3);
+  Uri _listUri({String? marker}) {
+    final buffer = StringBuffer('$_baseUrl?restype=container&comp=list&$_sasToken');
+    if (marker != null && marker.isNotEmpty) {
+      buffer.write('&marker=${Uri.encodeQueryComponent(marker)}');
+    }
+    return Uri.parse(buffer.toString());
+  }
 
-  String get _baseUrl => 'https://$bucketName.s3.$region.amazonaws.com';
+  String _sanitizeKey(String rawKey) {
+    return rawKey.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+  }
 
-  Uri _objectUri(String objectKey) {
-    return Uri.parse('$_baseUrl/${Uri.encodeFull(objectKey)}');
+  DateTime? _parseAzureDate(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return HttpDate.parse(raw);
+    } catch (_) {
+      return DateTime.tryParse(raw);
+    }
   }
 
   // ── Inventory ──────────────────────────────────────────────────────────────
 
-  /// List all .enc objects in the S3 bucket with size and modified time.
+  /// List all .enc blobs in the Azure container with size and modified time.
   Future<List<CloudObjectInfo>> getVaultInventory() async {
     final List<CloudObjectInfo> objects = [];
-    String? continuationToken;
+    String? marker;
 
     do {
-      final qp = <String, String>{'list-type': '2'};
-      if (continuationToken != null) qp['continuation-token'] = continuationToken;
-
-      final request = AWSHttpRequest.get(
-        Uri.parse('$_baseUrl/?${_encodeQueryParams(qp)}'),
-        headers: const {'Content-Type': 'application/xml'},
-      );
-
-      final signed = await _signer.sign(request, credentialScope: _s3Scope);
-      final response = await http.get(
-        signed.uri,
-        headers: Map<String, String>.fromEntries(
-          signed.headers.entries.map((e) => MapEntry(e.key, e.value)),
-        ),
-      );
+      final response = await http.get(_listUri(marker: marker));
 
       if (response.statusCode != 200) {
-        throw CloudServiceException('S3 list failed: ${response.statusCode}');
+        throw CloudServiceException(
+          'Azure list failed: ${response.statusCode} ${response.body}',
+        );
       }
 
       final body = response.body;
-      final contentsMatches = RegExp(r'<Contents>(.*?)</Contents>', dotAll: true)
-          .allMatches(body);
-      for (final m in contentsMatches) {
+      final blobMatches =
+          RegExp(r'<Blob>(.*?)</Blob>', dotAll: true).allMatches(body);
+      for (final m in blobMatches) {
         final block = m.group(1) ?? '';
-        final key = RegExp(r'<Key>([^<]+)</Key>').firstMatch(block)?.group(1) ?? '';
+        final key =
+            RegExp(r'<Name>([^<]+)</Name>').firstMatch(block)?.group(1) ?? '';
         if (key.isEmpty || !key.toLowerCase().endsWith('.enc')) continue;
 
-        final sizeRaw = RegExp(r'<Size>(\d+)</Size>').firstMatch(block)?.group(1);
-        final size = int.tryParse(sizeRaw ?? '') ?? 0;
-        final lastRaw = RegExp(r'<LastModified>([^<]+)</LastModified>')
+        final sizeRaw = RegExp(r'<Content-Length>(\d+)</Content-Length>')
             .firstMatch(block)
             ?.group(1);
-        final lastModified = lastRaw == null ? null : DateTime.tryParse(lastRaw);
+        final size = int.tryParse(sizeRaw ?? '') ?? 0;
+        final lastRaw = RegExp(r'<Last-Modified>([^<]+)</Last-Modified>')
+            .firstMatch(block)
+            ?.group(1);
+        final lastModified = _parseAzureDate(lastRaw);
 
         objects.add(CloudObjectInfo(
           key: key,
@@ -105,15 +109,11 @@ class CloudService {
         ));
       }
 
-      final isTruncated = body.contains('<IsTruncated>true</IsTruncated>');
-      if (isTruncated) {
-        final t = RegExp(r'<NextContinuationToken>([^<]+)</NextContinuationToken>')
-            .firstMatch(body);
-        continuationToken = t?.group(1);
-      } else {
-        continuationToken = null;
-      }
-    } while (continuationToken != null);
+      final nextMatch =
+          RegExp(r'<NextMarker>([^<]+)</NextMarker>').firstMatch(body);
+      final next = nextMatch?.group(1)?.trim();
+      marker = (next != null && next.isNotEmpty) ? next : null;
+    } while (marker != null);
 
     objects.sort((a, b) => a.key.compareTo(b.key));
     return objects;
@@ -121,23 +121,13 @@ class CloudService {
 
   // ── Download ───────────────────────────────────────────────────────────────
 
-  /// Download an object to a RAM buffer — never writes to disk.
+  /// Download a blob to a RAM buffer — never writes to disk.
   Future<Uint8List> downloadToBuffer(String objectKey) async {
-    final request = AWSHttpRequest.get(
-      _objectUri(objectKey),
-    );
-
-    final signed = await _signer.sign(request, credentialScope: _s3Scope);
-    final response = await http.get(
-      signed.uri,
-      headers: Map<String, String>.fromEntries(
-        signed.headers.entries.map((e) => MapEntry(e.key, e.value)),
-      ),
-    );
+    final response = await http.get(_blobUri(objectKey));
 
     if (response.statusCode != 200) {
       throw CloudServiceException(
-        'S3 download failed: ${response.statusCode} ${response.body}',
+        'Azure download failed: ${response.statusCode} ${response.body}',
       );
     }
     return response.bodyBytes;
@@ -145,56 +135,37 @@ class CloudService {
 
   // ── Upload ─────────────────────────────────────────────────────────────────
 
-  /// Upload encrypted bytes to S3.
+  /// Upload encrypted bytes to Azure Blob Storage.
   Future<void> uploadVaultFile(Uint8List data, String objectKey) async {
-    final request = AWSHttpRequest.put(
-      _objectUri(objectKey),
-      headers: const {'Content-Type': 'application/octet-stream'},
-      body: data,
-    );
-
-    final signed = await _signer.sign(request, credentialScope: _s3Scope);
+    final safeKey = _sanitizeKey(objectKey);
     final response = await http.put(
-      signed.uri,
-      headers: Map<String, String>.fromEntries(
-        signed.headers.entries.map((e) => MapEntry(e.key, e.value)),
-      ),
+      _blobUri(safeKey),
+      headers: const {
+        'x-ms-blob-type': 'BlockBlob',
+        'Content-Type': 'application/octet-stream',
+      },
       body: data,
     );
 
-    if (response.statusCode != 200 && response.statusCode != 204) {
+    if (response.statusCode != 201 && response.statusCode != 200) {
       throw CloudServiceException(
-        'S3 upload failed: ${response.statusCode} ${response.body}',
+        'Azure upload failed: ${response.statusCode} ${response.body}',
       );
     }
   }
 
   // ── Delete ─────────────────────────────────────────────────────────────────
 
-  /// Cryptographic shred — delete an object from S3.
+  /// Cryptographic shred — delete a blob from Azure Blob Storage.
   Future<void> deleteVaultFile(String objectKey) async {
-    final request = AWSHttpRequest.delete(
-      _objectUri(objectKey),
-    );
+    final response = await http.delete(_blobUri(objectKey));
 
-    final signed = await _signer.sign(request, credentialScope: _s3Scope);
-    final response = await http.delete(
-      signed.uri,
-      headers: Map<String, String>.fromEntries(
-        signed.headers.entries.map((e) => MapEntry(e.key, e.value)),
-      ),
-    );
-
-    if (response.statusCode != 204 && response.statusCode != 200) {
+    if (response.statusCode != 202 &&
+        response.statusCode != 204 &&
+        response.statusCode != 200) {
       throw CloudServiceException(
-        'S3 delete failed: ${response.statusCode} ${response.body}',
+        'Azure delete failed: ${response.statusCode} ${response.body}',
       );
     }
-  }
-
-  String _encodeQueryParams(Map<String, String> params) {
-    return params.entries
-        .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
-        .join('&');
   }
 }

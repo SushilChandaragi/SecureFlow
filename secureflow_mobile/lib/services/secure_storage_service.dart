@@ -17,6 +17,9 @@ class SecureStorageService {
   static const _kAwsSecret       = 'sf_aws_secret_access_key';
   static const _kAwsRegion       = 'sf_aws_region';
   static const _kS3Bucket        = 'sf_s3_bucket_name';
+  static const _kAzureAccount    = 'sf_azure_storage_account';
+  static const _kAzureContainer  = 'sf_azure_container_name';
+  static const _kAzureSasToken   = 'sf_azure_sas_token';
   static const _kMockHardware    = 'sf_mock_hardware_secret';
   static const _kDesktopSecret   = 'sf_master_vault_key'; // UTF-8 of mock_hardware_secret.txt
   static const _kNfcExpected     = 'sf_nfc_expected_secret';      // bytes (legacy)
@@ -25,7 +28,36 @@ class SecureStorageService {
   static const _kTotpStore       = 'sf_totp_store_cache';
   static const _kSettings        = 'sf_settings_json';
 
-  // ── AWS Credentials ──────────────────────────────────────────────────────
+  // ── Azure Blob Storage Credentials ───────────────────────────────────────
+
+  Future<void> saveAzureCredentials({
+    required String accountName,
+    required String containerName,
+    required String sasToken,
+  }) async {
+    await _storage.write(key: _kAzureAccount, value: accountName.trim());
+    await _storage.write(key: _kAzureContainer, value: containerName.trim());
+    await _storage.write(
+      key: _kAzureSasToken,
+      value: sasToken.trim().replaceFirst(RegExp(r'^\?'), ''),
+    );
+  }
+
+  Future<Map<String, String>?> loadAzureCredentials() async {
+    final acc = await _storage.read(key: _kAzureAccount);
+    final ctr = await _storage.read(key: _kAzureContainer);
+    final sas = await _storage.read(key: _kAzureSasToken);
+    if (acc == null || acc.isEmpty || ctr == null || ctr.isEmpty || sas == null || sas.isEmpty) {
+      return null;
+    }
+    return {
+      'accountName': acc,
+      'containerName': ctr,
+      'sasToken': sas,
+    };
+  }
+
+  // ── AWS Credentials (legacy) ─────────────────────────────────────────────
 
   Future<void> saveAwsCredentials({
     required String accessKeyId,
